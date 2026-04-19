@@ -2,44 +2,47 @@
 
 ![Alt text](./images/gwd2020.png?raw=true "Optional Title")
 
-This repo contains the source code of the 1st place solution for [Global Wheat Detection Challenge](https://www.kaggle.com/c/global-wheat-detection). In this competition, you’ll detect wheat heads from outdoor images of wheat plants, including wheat datasets from around the globe. Below you can find a outline of how to reproduce my solution.
+1st place solution of the [Global Wheat Detection Challenge](https://www.kaggle.com/c/global-wheat-detection)
+The goal of this competition is to detect wheat heads in outdoor images collected from multiple regions around the world. This README provides a concise guide to reproducing the solution.
 
 ### Summary
-* Custom mosaic data augmentation
-* MixUp
-* Heavy augmentation
+Key techniques used in this solution:
+
+* Custom Mosaic augmentation
+* MixUp augmentation
+* Heavy data augmentation
 * EfficientDet
-* Faster RCNN FPN
-* Ensemble multi-scale model: Weighted-Boxes-Fusion
-* Test time augmentation(HorizontalFlip, VerticalFlip, Rotate90)
-* Pseudo labeling
+* Faster R-CNN with FPN
+* Multi-scale ensemble using Weighted Boxes Fusion (WBF)
+* Test-Time Augmentation (TTA)
+* Pseudo-labeling
 
 ### Augmentations
 * Custom mosaic augmentation
 ![Alt text](./images/mosaic.png?raw=true "Optional Title")
 * MixUp
 * Heavy augmentation: RandomCrop, HorizontalFlip, VerticalFlip, ToGray, AdditiveGaussianNoise, GaussNoise, MotionBlur, MedianBlur, Blur, CLAHE, Sharpen, Emboss, RandomBrightnessContrast, HueSaturationValue
-2 examples mixup+mosaic+augmentation:
-![Alt text](./images/mixup.png?raw=true "Optional Title")
 
-### Requirements 
+### Requirements
 - Ubuntu 18.04 LTS
 - CUDA 10.1
-- CuDNN 7.5.1
+- cuDNN 7.5.1
 - Python 3.7.6
-- python packages
+- [nvidia-apex 0.1](https://github.com/NVIDIA/apex)
+
+Setup environment
 ```
 $ conda create -n wheat_env python=3.7.6
 $ conda activate wheat_env
 $ pip install -r requirements.txt
 ```
-- [nvidia-apex 0.1](https://github.com/NVIDIA/apex)
 
 ## DATASET
-- download competition dataset at [link](https://www.kaggle.com/c/global-wheat-detection/data) then extract to ./dataset folder
-- [Wheat 2017](https://plantimages.nottingham.ac.uk/)
-- [Spike-wheat dataset](https://sourceforge.net/projects/spike-dataset/)
-- extract external dataset and label
+- Download the competition dataset from https://www.kaggle.com/c/global-wheat-detection/data
+- Wheat 2017: https://plantimages.nottingham.ac.uk/
+- Spike Wheat dataset: https://sourceforge.net/projects/spike-dataset/
+
+Extract the datasets and prepare the labels.
 ```
 $ cd dataset
 $ unzip spike-wheat.zip
@@ -75,7 +78,7 @@ dataset
 * Warm-up 20 epochs with trainset + wheat2017 dataset + spike wheat dataset -> train 80 epochs with trainset + wheat2017
 * Pseudo labeling
 
-### Train all models from scratch
+### Train
 - Train models
 ```
 $ cd effdet-pretrained && bash download.sh && cd ..
@@ -90,7 +93,7 @@ $ python faster_rcnn_fpn_train.py --folds 1 --backbone resnet152 --img-size 1024
 python evaluate.py --folds 0 --network effdet --backbone ed7 --img-size 768 --batch-size 16 --workers 8
 python evaluate.py --folds 1 --network fasterrcnn --backbone resnet152 --img-size 1024 --batch-size 16 --workers 8
 ```
-### Performance
+### Results
 | Network                  | image-size | Fold | Valid AP |
 | :------------------------| :----------|:-----|:---------|
 | EfficientDet-D7          | 768        | 0    | 0.710    |
@@ -105,11 +108,20 @@ python evaluate.py --folds 1 --network fasterrcnn --backbone resnet152 --img-siz
 | FasterRCNN-FPN-resnet152 | 1024       | 1    | 0.695    |
 
 ### Pseudo labeling
-- Base: EfficientDet-d6 image-size 640 Fold1 0.716 Valid AP
-- Round1: Train EfficientDet-d6 10 epochs with trainset + hidden testset (output of ensembling), load weight from base checkpoint \
-  Result: [old testset] 0.7719 Public LB/0.7175 Private LB and [new testset] 0.7633 Public LB/0.6787 Private LB
-- Round2: Continue train EfficientDet-d6 6 epochs with trainset + hidden testset (output of pseudo labeling round1), load weight from pseudo labeling round1 checkpoint \
-  Result: [old testset]0.7754 Public LB/0.7205 Private LB and [new testset]0.7656 Public LB/0.6897 Private LB
+- **Base model**: EfficientDet-D6 (image size 640, Fold 1) — 0.716 validation AP
+- **Round 1**:
+  Train EfficientDet-D6 for 10 epochs using:
+  - Training set + pseudo-labeled test set (generated from ensemble predictions)
+  - Initialized from the base checkpoint  
+  - Old test set: 0.7719 (Public LB) / 0.7175 (Private LB)
+  - New test set: 0.7633 (Public LB) / 0.6787 (Private LB)
+- **Round 2**:
+  Continue training EfficientDet-D6 for 6 epochs using:
+  - Training set + updated pseudo labels (from Round 1)
+  - Initialized from Round 1 checkpoint  
+  - Old test set: 0.7754 (Public LB) / 0.7205 (Private LB)
+  - New test set: 0.7656 (Public LB) / 0.6897 (Private LB)
 
-### Kaggle kernel
-[Final submission](https://www.kaggle.com/nguyenbadung/gwd2020)
+### Submission notebook
+
+https://www.kaggle.com/code/nguyenbadung/gwd2020?scriptVersionId=39977641
