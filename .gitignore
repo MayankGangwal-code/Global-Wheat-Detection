@@ -1,0 +1,27 @@
+# Checkpoints / model weights
+checkpoints/
+*.pth
+*.pt
+*.ckpt
+
+# Dataset
+dataset/
+images/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Results / temporary files
+logs/
+results/*
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+
+!results/visualizations/
+!results/visualizations/*.jpg

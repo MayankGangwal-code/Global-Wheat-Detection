@@ -129,7 +129,7 @@ if __name__ == "__main__":
         scheduler_cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs-1)
         scheduler = GradualWarmupScheduler(optimizer, multiplier=args.warmup_factor, total_epoch=1, after_scheduler=scheduler_cosine)
 
-        val_loss_min = np.Inf
+        val_loss_min = np.inf
         if os.path.isfile(LOG):
             os.remove(LOG)
         log_file = open(LOG, 'a')
@@ -207,12 +207,24 @@ if __name__ == "__main__":
             log_file.close()
 
             if val_loss < val_loss_min:
-                print('Valid ap improved from {:.5f} to {:.5f} saving model to {}'.format(val_loss_min, val_loss, CHECKPOINT))
+                print(
+                    'Validation loss improved from {:.5f} to {:.5f}. '
+                    'Saving model to {}'.format(
+                        val_loss_min,
+                        val_loss,
+                        CHECKPOINT
+                    )
+                )
+
                 val_loss_min = val_loss
                 pat = 0
-                torch.save(model.model.state_dict(), CHECKPOINT)
+
+                torch.save(
+                    model.model.state_dict(),
+                    CHECKPOINT
+                )
             else:
                 pat += 1
 
-            if pat == args.patience or epoch == args.epochs-1:
+            if pat == args.patience or epoch == args.epochs - 1:
                 break

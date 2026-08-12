@@ -20,10 +20,23 @@ def bb_overlap(boxA, boxB):
     yA = max(boxA[1], boxB[1])
     xB = min(boxA[2], boxB[2])
     yB = min(boxA[3], boxB[3])
-    interArea = max(0, xB - xA + 1) * max(0, yB - yA + 1)
-    boxAArea = (boxA[2] - boxA[0] + 1) * (boxA[3] - boxA[1] + 1)
-    iou = interArea / float(boxAArea)
-    return iou
+
+    # No intersection
+    if xB <= xA or yB <= yA:
+        return 0.0
+
+    interArea = (xB - xA) * (yB - yA)
+
+    boxAArea = max(0.0, boxA[2] - boxA[0]) * max(
+        0.0, boxA[3] - boxA[1]
+    )
+
+    if boxAArea <= 0:
+        return 0.0
+
+    overlap_ratio = interArea / boxAArea
+
+    return overlap_ratio
 
 class WheatDataset(Dataset):
     def __init__(self, df, img_size, mode='train', network='FasterRCNN', bbox_removal_threshold=0.25):
@@ -46,7 +59,7 @@ class WheatDataset(Dataset):
             VerticalFlip(p=0.5),
             ToGray(p=0.01),
             OneOf([
-                IAAAdditiveGaussianNoise(),
+                GaussNoise(),
                 GaussNoise(),
             ], p=0.2),
             OneOf([
@@ -56,8 +69,8 @@ class WheatDataset(Dataset):
             ], p=0.2),
             OneOf([
                 CLAHE(),
-                IAASharpen(),
-                IAAEmboss(),
+                Sharpen(),
+                Emboss(),
                 RandomBrightnessContrast(),
             ], p=0.25),
             HueSaturationValue(p=0.25)
@@ -69,14 +82,48 @@ class WheatDataset(Dataset):
     def __len__(self):
         return len(self.image_ids)
 
-    def refine_boxes(self, boxes):
+    def refine_boxes(self, boxes, image_shape=None, min_size=5):
         result_boxes = []
+
+        if len(boxes) == 0:
+            return np.empty((0, 4), dtype=np.float32)
+
+        if image_shape is not None:
+            height, width = image_shape[:2]
+        else:
+            height, width = None, None
+
         for box in boxes:
-            if box[2] - box[0] < 10 or box[3] - box[1] < 10:
+            x1, y1, x2, y2 = map(float, box)
+
+        # Remove invalid / NaN / infinite boxes
+            if not np.all(np.isfinite([x1, y1, x2, y2])):
                 continue
-            result_boxes.append(box)
-        result_boxes = np.array(result_boxes)
-        return result_boxes
+
+        # Make sure coordinates are ordered correctly
+            x1, x2 = min(x1, x2), max(x1, x2)
+            y1, y2 = min(y1, y2), max(y1, y2)
+
+        # Clip boxes to image boundaries
+            if image_shape is not None:
+                x1 = np.clip(x1, 0, width)
+                x2 = np.clip(x2, 0, width)
+                y1 = np.clip(y1, 0, height)
+                y2 = np.clip(y2, 0, height)
+
+            box_width = x2 - x1
+            box_height = y2 - y1
+
+            # Remove invalid or extremely small boxes
+            if box_width < min_size or box_height < min_size:
+                continue
+
+            result_boxes.append([x1, y1, x2, y2])
+
+        if len(result_boxes) == 0:
+            return np.empty((0, 4), dtype=np.float32)
+
+        return np.asarray(result_boxes, dtype=np.float32)
 
     def resize_image(self, image, boxes):
         cats = np.ones(boxes.shape[0], dtype=int)
@@ -91,22 +138,42 @@ class WheatDataset(Dataset):
         cutout_box = [xmin, ymin, xmax, ymax]
         result_boxes = []
         for box in boxes:
-            iou = bb_overlap(box, cutout_box)
-            if iou > self.bbox_removal_threshold:
+            overlap_ratio = bb_overlap(box, cutout_box)
+
+            if overlap_ratio > self.bbox_removal_threshold:
                 result_boxes.append(box)
         if len(result_boxes) > 0:
             result_boxes = np.array(result_boxes, dtype=float)
             result_boxes[:,[0,2]] -= xmin
             result_boxes[:,[1,3]] -= ymin
-            result_boxes[:,[0,2]] = result_boxes[:,[0,2]].clip(0, xmax-xmin)
-            result_boxes[:,[1,3]] = result_boxes[:,[1,3]].clip(0, ymax-ymin)
+            # Clip to crop boundaries
+            result_boxes[:, [0, 2]] = np.clip(
+                result_boxes[:, [0, 2]],
+                0,
+                xmax - xmin
+            )
+            result_boxes[:, [1, 3]] = np.clip(
+                result_boxes[:, [1, 3]],
+                0,
+                ymax - ymin
+            )
         else:
-            result_boxes = np.array([], dtype=float).reshape(0,4)
+            result_boxes = np.empty(
+                (0, 4),
+                dtype=np.float32
+            )
+        result_boxes = self.refine_boxes(
+            result_boxes,
+            image_shape=image.shape,
+            min_size=5
+        )
         return image, result_boxes
     
-    def random_crop_resize(self, image, boxes, img_size=1024, p=0.5):
+    def random_crop_resize(self,image, boxes, img_size=1024, p=0.5):
         if random.random() > p:
+            
             new_img_size = random.randint(int(0.75*img_size), img_size)
+            
             x = random.randint(0, img_size-new_img_size)
             y = random.randint(0, img_size-new_img_size)
             image, boxes = self.crop_image(image, boxes, x, y, x+new_img_size, y+new_img_size)
@@ -114,8 +181,86 @@ class WheatDataset(Dataset):
         else:
             if self.img_size != 1024:
                 return self.resize_image(image, boxes)
-            else:
-                return image, boxes
+                
+            return image, boxes
+                
+    def small_object_crop(self,image, boxes, crop_min_ratio=0.60, crop_max_ratio=0.80):
+        if len(boxes) == 0:
+            return image, boxes
+            
+        height, width = image.shape[:2]
+
+        crop_width = int(
+            width * np.random.uniform(crop_min_ratio, crop_max_ratio)
+        )
+
+        crop_height = int(
+            height * np.random.uniform(crop_min_ratio, crop_max_ratio)
+        )
+        # Select one wheat head
+        selected_box = boxes[
+            np.random.randint(len(boxes))
+        ]
+
+        box_center_x = (
+            selected_box[0] + selected_box[2]
+        ) / 2
+
+        box_center_y = (
+            selected_box[1] + selected_box[3]
+        ) / 2
+
+        # Random crop location
+        xmin = int(box_center_x - crop_width/2)
+        ymin = int(box_center_y - crop_height/2)
+
+        xmin = max(
+            0,
+            min(xmin, width - crop_width)
+        )
+
+        ymin = max(
+            0,
+            min(ymin, height - crop_height)
+        )
+        xmax = xmin + crop_width
+        ymax = ymin + crop_height
+
+        cropped_image, cropped_boxes = self.crop_image(
+            image,
+            boxes,
+            xmin,
+            ymin,
+            xmax,
+            ymax
+        )
+
+    # If the crop contains no boxes, don't use it
+        if len(cropped_boxes) == 0:
+            return image, boxes
+
+    # Resize back to original image size
+        cropped_image = cv2.resize(
+            cropped_image,
+            (width, height),
+            interpolation=cv2.INTER_LINEAR
+        )
+
+        scale_x = width / crop_width
+        scale_y = height / crop_height
+
+        cropped_boxes = cropped_boxes.astype(np.float32)
+
+        cropped_boxes[:, [0, 2]] *= scale_x
+        cropped_boxes[:, [1, 3]] *= scale_y
+
+        cropped_boxes = self.refine_boxes(
+            cropped_boxes,
+            image_shape=cropped_image.shape,
+            min_size=5
+        )
+
+        return cropped_image, cropped_boxes
 
     def load_image_and_boxes(self, image_id):
         tmp_df = self.df.loc[self.df['image_id']==image_id]
@@ -137,7 +282,11 @@ class WheatDataset(Dataset):
                 continue
             boxes.append([float(row['xmin']),float(row['ymin']),float(row['xmax']),float(row['ymax'])])
 
-        boxes = self.refine_boxes(boxes)
+        boxes = self.refine_boxes(
+            boxes,
+            image_shape=img.shape,
+            min_size=5
+        )
         if len(boxes) > 0:
             boxes = np.array(boxes, dtype=float)
         else:
@@ -211,6 +360,16 @@ class WheatDataset(Dataset):
                     image, boxes = self.load_cutmix_image_and_boxes(image_id)
 
                 image, boxes = self.random_crop_resize(image, boxes, p=0.5)
+
+                # Small object Augumentation 
+                # Applied to 25% of training samples
+                if random.random() < 0.25:
+                    image, boxes = self.small_object_crop(
+                    image,
+                    boxes,
+                    crop_min_ratio=0.60,
+                    crop_max_ratio=0.80
+                    )
                 if len(boxes) > 0:
                     cats = np.ones(boxes.shape[0], dtype=int)
                     annotations = {'image': image, 'bboxes': boxes, 'category_id': cats}
@@ -301,7 +460,7 @@ class WheatPseudoTestset(Dataset):
             VerticalFlip(p=0.5),
             ToGray(p=0.01),
             OneOf([
-                IAAAdditiveGaussianNoise(),
+                GaussNoise(),
                 GaussNoise(),
             ], p=0.2),
             OneOf([
@@ -311,8 +470,8 @@ class WheatPseudoTestset(Dataset):
             ], p=0.2),
             OneOf([
                 CLAHE(),
-                IAASharpen(),
-                IAAEmboss(),
+                Sharpen(),
+                Emboss(),
                 RandomBrightnessContrast(),
             ], p=0.25),
             HueSaturationValue(p=0.25)
@@ -356,7 +515,7 @@ class WheatPseudoTestset(Dataset):
             result_boxes[:,[0,2]] = result_boxes[:,[0,2]].clip(0, xmax-xmin)
             result_boxes[:,[1,3]] = result_boxes[:,[1,3]].clip(0, ymax-ymin)
         else:
-            result_boxes = np.array([], dtype=float).reshape(0,4)
+            result_boxes = np.empty((0, 4), dtype=np.float32)
         return image, result_boxes
     
     def random_crop_resize(self, image, boxes, img_size=1024, p=0.5):
